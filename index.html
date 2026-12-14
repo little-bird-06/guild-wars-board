@@ -2,11 +2,13 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Guild Wars Board - v2.1</title>
+    <title>Guild Wars Board - v2.2</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 	<!-- Firebase App (Base SDK) -->
 	<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+	<!-- Firebase Auth -->
+	<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
 	<!-- Firebase Firestore -->
 	<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 	<!-- Champion Selector & Highlight Module -->
@@ -19,9 +21,9 @@
         <header class="flex flex-col md:flex-row justify-between items-center border-b border-slate-800 pb-4 gap-4">
             <div>
                 <h1 class="text-2xl font-bold text-amber-400 flex items-center gap-2">
-                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.1</span>
+                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.2</span>
                 </h1>
-                <p class="text-xs text-slate-400">v2.1: Planning Assistant (experimental)</p>
+                <p class="text-xs text-slate-400">v2.2: Planning Assistant (experimental)</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
                 <span id="globalStatus" class="text-xs bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg text-slate-400">Database ready</span>
@@ -196,6 +198,29 @@
 		// Initialisation de Firebase
 		firebase.initializeApp(firebaseConfig);
 		const db = firebase.firestore();
+		
+		const auth = firebase.auth();
+		const googleProvider = new firebase.auth.GoogleAuthProvider();
+
+		// Remplacez par votre UID Google récupéré dans Authentication > Users
+		const ADMIN_GOOGLE_UID = "ztctYaDWSHhYKvNGP40DLj5IKVv1";
+
+		let currentAdminUser = null;
+
+		function isAuthenticatedAdmin() {
+    		return Boolean(currentAdminUser && currentAdminUser.uid === ADMIN_GOOGLE_UID);
+		}
+
+		auth.onAuthStateChanged((user) => {
+    		currentAdminUser = user || null;
+
+    		const adminBtn = document.getElementById('adminBtn');
+    		if (adminBtn && IS_ADMIN_MODE) {
+        		adminBtn.title = isAuthenticatedAdmin()
+            		? `Admin connected (${currentAdminUser.email})`
+            		: "Sign in with Google to access Admin Panel";
+    		}
+		});
 
 		// Constante pour limiter l'historique au démarrage (fixée à 8 semaines)
 		const MAX_HISTORY_WEEKS = 8;
@@ -427,10 +452,31 @@ async function loadFromCloud(maxWeeks) {
     }
 }
 
-        function openAdminModal() {
-        	if (!IS_ADMIN_MODE) return;
+async function openAdminModal() {
+    if (!IS_ADMIN_MODE) return;
+
+    // Si déjà connecté avec le bon compte Google admin, on ouvre directement la modale
+    if (isAuthenticatedAdmin()) {
+        document.getElementById('adminModal').classList.remove('hidden');
+        return;
+    }
+
+    // Sinon, on déclenche la connexion Google
+    try {
+        const result = await auth.signInWithPopup(googleProvider);
+        const signedInUser = result.user;
+
+        if (signedInUser && signedInUser.uid === ADMIN_GOOGLE_UID) {
+            currentAdminUser = signedInUser;
             document.getElementById('adminModal').classList.remove('hidden');
+        } else {
+            alert(`Account "${signedInUser?.email || 'unknown'}" is not authorized as admin.`);
         }
+    } catch (err) {
+        console.error("❌ Google sign-in error:", err);
+        alert("Google sign-in error: " + err.message);
+    }
+}
 
         function closeAdminModal() {
             document.getElementById('adminModal').classList.add('hidden');
