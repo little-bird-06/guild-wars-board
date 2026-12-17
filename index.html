@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Guild Wars Board - v2.2</title>
+    <title>Guild Wars Board - v2.3</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 	<!-- Firebase App (Base SDK) -->
@@ -14,6 +14,7 @@
 	<!-- Champion Selector & Highlight Module -->
 	<script src="champion-selector.js"></script>
 	<script src="attack-planner.js"></script>
+	<script src="backup.js"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen p-6 font-sans">
     <div class="max-w-7xl mx-auto space-y-6">
@@ -21,9 +22,9 @@
         <header class="flex flex-col md:flex-row justify-between items-center border-b border-slate-800 pb-4 gap-4">
             <div>
                 <h1 class="text-2xl font-bold text-amber-400 flex items-center gap-2">
-                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.2</span>
+                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.3</span>
                 </h1>
-                <p class="text-xs text-slate-400">v2.2: Planning Assistant (experimental)</p>
+                <p class="text-xs text-slate-400">v2.3: optimize backup & restore features</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
                 <span id="globalStatus" class="text-xs bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg text-slate-400">Database ready</span>
@@ -304,95 +305,6 @@ function getWeekKeyForWar(warKey, warData) {
     return getWeekKeyFromDateString(new Date().toISOString());
 }
 
-// --- FONCTION DE RESTORE (D'UN BACKUP) ---
-async function importBackupFile(event) {
-    const file = event.target.files[0];
-    if (!file) return;
-
-    const statusEl = document.getElementById('globalStatus');
-    if (statusEl) statusEl.innerText = 'Migration in progress...';
-
-    const reader = new FileReader();
-    reader.onload = async function(e) {
-        try {
-            const parsedGlobalData = JSON.parse(e.target.result);
-            let weeksDataMap = {};
-
-            function getOrCreateWeekBucket(wk) {
-                if (!weeksDataMap[wk]) {
-                    weeksDataMap[wk] = { weekId: wk, wars: {}, heroes: [], titans: [] };
-                }
-                return weeksDataMap[wk];
-            }
-
-            // 1. GUERRES (JSON) -> Uniquement via season_day
-            if (parsedGlobalData.wars) {
-                for (let [wKey, wData] of Object.entries(parsedGlobalData.wars)) {
-                    if (wData && wData.season_day) {
-                        let cleanSeasonDay = String(wData.season_day).replace('-', '_').split('_')[0];
-                        let wk = cleanSeasonDay.replace(/[^0-9]/g, '');
-                        if (wk.length >= 6) {
-                            let bucket = getOrCreateWeekBucket(wk);
-                            bucket.wars[wKey] = wData;
-                        }
-                    }
-                }
-            }
-
-            // 2. HÉROS (CSV) -> Uniquement via la date de ligne (DD/MM)
-            if (Array.isArray(parsedGlobalData.heroes)) {
-                parsedGlobalData.heroes.forEach(row => {
-                    let dateTime = row['date time'] || row['date'] || '';
-                    let wk = getWeekKeyFromDateString(dateTime);
-                    if (wk) {
-                        getOrCreateWeekBucket(wk).heroes.push(row);
-                    }
-                });
-            }
-
-            // 3. TITANS (CSV) -> Uniquement via la date de ligne (DD/MM)
-            if (Array.isArray(parsedGlobalData.titans)) {
-                parsedGlobalData.titans.forEach(row => {
-                    let dateTime = row['date time'] || row['date'] || '';
-                    let wk = getWeekKeyFromDateString(dateTime);
-                    if (wk) {
-                        getOrCreateWeekBucket(wk).titans.push(row);
-                    }
-                });
-            }
-
-            let allWeeks = Object.keys(weeksDataMap);
-
-            // 4. BATCH FIREBASE (Collection "wars" -> Document "my_guild" -> Sous-collection "weeks")
-            let batch = db.batch();
-            let count = 0;
-
-            for (let wk of allWeeks) {
-                let docRef = db.collection("wars").doc(MY_GUILD_ID).collection("weeks").doc(wk);
-                batch.set(docRef, weeksDataMap[wk], { merge: true });
-
-                count++;
-                if (count >= 400) {
-                    await batch.commit();
-                    batch = db.batch();
-                    count = 0;
-                }
-            }
-            if (count > 0) await batch.commit();
-            
-            await reloadApplication();
-
-            alert("🎉 Migration successful! Your wars (by season_day) and CSV battles (by DD/MM date) are neatly organized.");
-            if (statusEl) statusEl.innerText = '✅ Cloud migration complete';
-
-        } catch (err) {
-            console.error("❌ Erreur migration :", err);
-            alert("Error: " + err.message);
-        }
-    };
-    reader.readAsText(file);
-}
-
 // --- CHARGEMENT DIRECT DANS APPSATE DEPUIS FIRESTORE ---
 async function loadFromCloud(maxWeeks) {
     console.log(`📥 Chargement des données depuis le Cloud (Limite: ${maxWeeks === null ? 'Illimitée' : maxWeeks} semaines)...`);
@@ -481,30 +393,6 @@ async function openAdminModal() {
         function closeAdminModal() {
             document.getElementById('adminModal').classList.add('hidden');
         }
-
-        async function exportGlobalBackup() {
-    		const statusEl = document.getElementById('globalStatus');
-    		if (statusEl) statusEl.innerText = 'Preparing full backup...';
-
-    		// 1. On charge TOUTES les semaines du Cloud dans AppState sans restriction
-    		await loadFromCloud(null);
-
-    		// 2. On exporte l'AppState complet sous forme de fichier JSON
-    		const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(appState, null, 2));
-    		const downloadAnchor = document.createElement('a');
-    		downloadAnchor.setAttribute("href", dataStr);
-    		downloadAnchor.setAttribute("download", `herowars_gvg_backup_${new Date().toISOString().slice(0,10)}.json`);
-    		document.body.appendChild(downloadAnchor);
-    		downloadAnchor.click();
-    		downloadAnchor.remove();
-    		
-    		// 3. On recharge seulement le snapshot de données pour retrouver l'état d'avant le backup
-    		// et assurer que l'activeKey pointe sur les memes données
-    		await loadFromCloud(MAX_HISTORY_WEEKS);
-
-    		if (statusEl) statusEl.innerText = '✅ Full backup exported';
-    		console.log("📦 Backup global exporté avec succès !");
-		}
 
         function exportCSV(type) {
             const rows = type === 'hero' ? appState.heroes : appState.titans;
@@ -940,7 +828,7 @@ async function processCSVTextParsed(incomingRows, type) {
         if (typeof reloadApplication === 'function') {
             await reloadApplication();
         } else {
-            await loadFromCloud(8);
+            await loadFromCloud(MAX_HISTORY_WEEKS);
             if (typeof updateNavigationUI === 'function') updateNavigationUI();
             if (typeof updateDatabaseUI === 'function') updateDatabaseUI();
             if (typeof renderDashboard === 'function') renderDashboard();
