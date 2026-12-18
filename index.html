@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Guild Wars Board - v2.3</title>
+    <title>Guild Wars Board - v2.4</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 	<!-- Firebase App (Base SDK) -->
@@ -12,6 +12,7 @@
 	<!-- Firebase Firestore -->
 	<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 	<!-- Champion Selector & Highlight Module -->
+	<script src="avatars.js"></script>
 	<script src="champion-selector.js"></script>
 	<script src="attack-planner.js"></script>
 	<script src="backup.js"></script>
@@ -22,9 +23,9 @@
         <header class="flex flex-col md:flex-row justify-between items-center border-b border-slate-800 pb-4 gap-4">
             <div>
                 <h1 class="text-2xl font-bold text-amber-400 flex items-center gap-2">
-                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.3</span>
+                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.4</span>
                 </h1>
-                <p class="text-xs text-slate-400">v2.3: optimize backup & restore features</p>
+                <p class="text-xs text-slate-400">v2.4: Displays the defense teams (1st draft)</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
                 <span id="globalStatus" class="text-xs bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg text-slate-400">Database ready</span>
@@ -142,6 +143,10 @@
             activeKey: null,
             heroes: [],
             titans: [],
+            heroBattles: [],
+            titanBattles: [],
+            ourDefenses: {},
+            enemyDefenses: {},
             currentView: 'attacks',
             activeWarContext: {
                 ourMembersMap: new Map(),     // Map<userId, { id, name, lastLoginTime }>
@@ -246,6 +251,7 @@
 		async function reloadApplication() {
                 // on charge du cloud et on attend que le chargement soit terminé
                 await loadFromCloud(MAX_HISTORY_WEEKS);
+                buildNormalizedBattlesInMemory();
                 
                 // 🔥 Remise à zéro / Initialisation sur la guerre la plus récente à chaque chargement Firebase
         		const keys = getSortedWarKeys();
@@ -432,6 +438,8 @@ async function openAdminModal() {
                     activeKey: null,
                     heroes: [],
                     titans: [],
+                    heroBattles: [],
+                    titanBattles: [],
                     currentView: 'attacks',
                     activeWarContext: {
                         ourMembersMap: new Map(),
@@ -508,6 +516,8 @@ async function openAdminModal() {
                     ourMembersMap: new Map(),
                     enemyMembersMap: new Map()
                 };
+                appState.ourDefenses = {};
+                appState.enemyDefenses = {};
                 return appState.activeWarContext;
             }
 
@@ -518,6 +528,7 @@ async function openAdminModal() {
                 ourMembersMap: extractMembersMapFromSlots(ourSlots),
                 enemyMembersMap: extractMembersMapFromSlots(enemySlots)
             };
+            buildNormalizedWarDefensesInMemory(warData);
             return appState.activeWarContext;
         }
 
@@ -868,6 +879,430 @@ function mergeUniqueRows(existingRows, newRows) {
     return Array.from(uniqueMap.values());
 }
 
+        
+        // --- NORMALISATION DES HISTORIQUES CSV EN STRUCTURE UNIFIÉE (ORDRE DE RÉFÉRENCE JSON) ---
+        function parseCsvIntPower(val) {
+            if (val == null || val === '') return 0;
+            if (typeof val === 'number') {
+                return Number.isFinite(val) && val > 0 ? Math.trunc(val) : 0;
+            }
+            const cleaned = String(val).trim().toLowerCase().replace(/\s+/g, '').replace(/k$/, '');
+            const num = parseInt(cleaned, 10);
+            return !Number.isNaN(num) && num > 0 ? num : 0;
+        }
+
+        function parseCsvTeamPower(val) {
+            if (val == null || val === '') return 0;
+            if (typeof val === 'number') {
+                return Number.isFinite(val) && val > 0 ? Math.round(val) : 0;
+            }
+            const str = String(val).trim().toLowerCase().replace(/\s+/g, '');
+            const match = str.match(/^([\d.,]+)([kmb])?$/);
+            if (!match) {
+                const digits = Number(str.replace(/[^\d.-]/g, ''));
+                return Number.isFinite(digits) && digits > 0 ? Math.round(digits) : 0;
+            }
+            let num = parseFloat(match[1].replace(/,/g, ''));
+            if (Number.isNaN(num) || num <= 0) return 0;
+            if (match[2] === 'k') num *= 1_000;
+            else if (match[2] === 'm') num *= 1_000_000;
+            else if (match[2] === 'b') num *= 1_000_000_000;
+            return Math.round(num);
+        }
+
+        function convertDateTimeToSortKey(dateTimeStr) {
+            if (!dateTimeStr) return 0;
+            const matches = String(dateTimeStr).match(/(\d{2})[-/](\d{2})\s+(\d{2}):(\d{2})/);
+            if (!matches) return 0;
+            const [, day, month, hour, min] = matches;
+            return parseInt(`2026${month}${day}${hour}${min}`, 10);
+        }
+
+        function normalizeCsvTeam(rawStr, isAttacker, kind, explicitPowerRaw = null, individualPetsRaw = '') {
+            const cleanKind = kind === 'titan' ? 'titan' : 'hero';
+            const parsed = parseTeamString(rawStr, isAttacker, cleanKind === 'titan');
+
+            // Ordre de référence JSON : héros/titans dans l'ordre d'attaque, pet d'équipe en dernier.
+            // - Pour "att team" (isAttacker = true) : on extrait le pet puis on garde les héros dans le même ordre.
+            // - Pour "team" (isAttacker = false) : on inverse l'ordre des héros (et on garde le pet en dernier).
+            let orderedUnits = [...parsed.heroes];
+            if (!isAttacker) {
+                orderedUnits.reverse();
+            }
+
+            let orderedIndPets = [];
+            if (cleanKind === 'hero' && individualPetsRaw) {
+                orderedIndPets = parseIndividualPets(individualPetsRaw);
+                if (!isAttacker) {
+                    orderedIndPets.reverse();
+                }
+            }
+
+            const members = [];
+            const powers = {};
+            const indPets = {};
+
+            orderedUnits.forEach((item, idx) => {
+                if (!item || !item.name || item.name === '###') return;
+                const unitId = resolveUnitId(item.name, cleanKind);
+                if (unitId === null) return;
+
+                members.push(unitId);
+                if (item.power) {
+                    powers[unitId] = parseCsvIntPower(item.power);
+                }
+
+                if (cleanKind === 'hero' && orderedIndPets[idx]) {
+                    const petInfo = orderedIndPets[idx];
+                    if (petInfo && petInfo.name && petInfo.name !== '###') {
+                        const rawCandidate = petInfo.raw
+                            ? String(petInfo.raw).split('(')[0].trim()
+                            : String(petInfo.name).trim();
+                        const indPetId = resolveUnitId(rawCandidate, 'pet') ?? resolveUnitId(petInfo.name, 'pet');
+                        if (indPetId !== null) {
+                            indPets[unitId] = indPetId;
+                        }
+                    }
+                }
+            });
+
+            // Le familier d'équipe est toujours ajouté en dernier dans l'ordre de référence JSON
+            if (cleanKind === 'hero' && parsed.pet && parsed.pet.name && parsed.pet.name !== '###') {
+                const petId = resolveUnitId(parsed.pet.name, 'pet');
+                if (petId !== null) {
+                    members.push(petId);
+                    if (parsed.pet.power) {
+                        powers[petId] = parseCsvIntPower(parsed.pet.power);
+                    }
+                }
+            }
+
+            const sortedKey = [...members].sort((a, b) => a - b).join(',');
+
+            return {
+                kind: cleanKind,
+                members,
+                powers,
+                power: parseCsvTeamPower(explicitPowerRaw),
+                indPets,
+                key: sortedKey
+            };
+        }
+
+        function normalizeCsvBattleRow(row, kind) {
+            const cleanKind = kind === 'titan' ? 'titan' : 'hero';
+            const dateTime = String(row['date time'] || row['date'] || '').trim();
+            const ptsRaw = parseInt(row['points'] ?? 0, 10);
+
+            return {
+                kind: cleanKind,
+                attackerId: String(row['attacker id'] || '').trim(),
+                defenderId: String(row['defender id'] || '').trim(),
+                attackerName: String(row['att name'] || row['attacker name'] || row['attacker id'] || 'Unknown').trim(),
+                defenderName: String(row['def name'] || row['defender id'] || 'Unknown').trim(),
+                dateTime,
+                sortKey: convertDateTimeToSortKey(dateTime),
+                points: Number.isNaN(ptsRaw) ? 0 : ptsRaw,
+                attTeam: normalizeCsvTeam(
+                    row['att team'] || row['attacker team'] || '',
+                    true,
+                    cleanKind,
+                    row['att power'] || row['attacker power'] || row['power'] || null,
+                    row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                ),
+                defTeam: normalizeCsvTeam(
+                    row['team'] || row['defender team'] || row['target team'] || '',
+                    false,
+                    cleanKind,
+                    row['def power'] || row['defender power'] || row['target power'] || null,
+                    row['defender pet'] || row['def pet'] || row['defender pets'] || ''
+                ),
+                attTotem: row['A flag/totem'] || row['att totem'] || '',
+                attTotemSkills: row['A flag desc/Totem skills'] || row['att totem skills'] || '',
+                defTotem: row['D flag/totem'] || row['def totem'] || '',
+                defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || ''
+            };
+        }
+
+        function buildNormalizedBattlesInMemory() {
+            appState.heroBattles = Array.isArray(appState.heroes)
+                ? appState.heroes.map(r => normalizeCsvBattleRow(r, 'hero'))
+                : [];
+            appState.titanBattles = Array.isArray(appState.titans)
+                ? appState.titans.map(r => normalizeCsvBattleRow(r, 'titan'))
+                : [];
+        }
+
+        function isPetId(id) {
+            if (typeof PET_ABBR_TO_ID === 'undefined') return false;
+            const numId = Number(id);
+            for (const petId of PET_ABBR_TO_ID.values()) {
+                if (petId === numId) return true;
+            }
+            return false;
+        }
+
+        function getLocalAvatarUrlById(id, isPet = false, isTitan = false) {
+            if (!id) return '';
+            const folder = isTitan ? 'titans/avatars' : (isPet ? 'heroes/pets' : 'heroes/avatars');
+            return `${folder}/${id}.png`;
+        }
+
+        function renderNormalizedTeamGrid(teamObj, isAttacker, totemAbbrRaw = '', totemSkillsRaw = '') {
+            if (!teamObj || !Array.isArray(teamObj.members)) return '';
+
+            const isTitanTeam = teamObj.kind === 'titan';
+            const totemsList = isTitanTeam ? parseTotemsWithSkills(totemAbbrRaw, totemSkillsRaw) : [];
+
+            // Sépare les combattants (héros/titans) et le familier d'équipe (stocké en dernier dans members)
+            const units = [];
+            let petId = null;
+
+            teamObj.members.forEach(id => {
+                if (!isTitanTeam && isPetId(id)) {
+                    petId = id;
+                } else {
+                    units.push({
+                        id,
+                        power: teamObj.powers ? (teamObj.powers[id] || 0) : 0,
+                        indPetId: (!isTitanTeam && teamObj.indPets) ? (teamObj.indPets[id] || null) : null,
+                        isPet: false
+                    });
+                }
+            });
+
+            // À l'affichage de la modale :
+            // - Pour le défenseur (isAttacker = false), on inverse l'ordre des héros pour retrouver l'affichage actuel.
+            // - Le pet d'équipe est affiché à gauche pour l'attaquant, à droite pour le défenseur.
+            let displayUnits = isAttacker ? [...units] : [...units].reverse();
+            let slotsArray = [];
+
+            if (isTitanTeam) {
+                slotsArray = displayUnits;
+            } else {
+                const petSlot = petId !== null
+                    ? { id: petId, power: teamObj.powers ? (teamObj.powers[petId] || 0) : 0, indPetId: null, isPet: true }
+                    : { id: null, power: 0, indPetId: null, isPet: true };
+                slotsArray = isAttacker ? [petSlot, ...displayUnits] : [...displayUnits, petSlot];
+            }
+
+            function renderTotemsHTML() {
+                if (totemsList.length === 0) return '';
+                return totemsList.map(t => `
+                    <div class="flex flex-col items-center justify-between p-1 rounded-xl bg-purple-950/40 border-2 ${t.borderColor} text-center w-[64px] shadow-md" title="Totem : ${escapeHtml(t.rawString)}">
+                        <div class="flex flex-col gap-1 w-full items-center my-1">
+                            ${t.skill1 ? `
+                                <div class="flex flex-col items-center">
+                                    <div class="relative w-[32px] h-[32px] rounded-full bg-slate-950 border border-purple-400/50 overflow-hidden shadow" title="Skill Lvl.${t.skill1.level}">
+                                        <img src="titans/fusion/${t.skill1.code}.png" width="100" height="100" alt="${t.skill1.code}" class="w-full h-full object-cover" onerror="this.style.display='none';">
+                                    </div>
+                                    <span class="text-[9px] font-bold text-amber-300 leading-none mt-0.5">${t.skill1.levelRoman}</span>
+                                </div>
+                            ` : ''}
+                            ${t.skill2 ? `
+                                <div class="flex flex-col items-center">
+                                    <div class="relative w-[32px] h-[32px] rounded-full bg-slate-950 border border-purple-400/50 overflow-hidden shadow" title="Skill Lvl.${t.skill2.level}">
+                                        <img src="titans/fusion/${t.skill2.code}.png" width="100" height="100" alt="${t.skill2.code}" class="w-full h-full object-cover" onerror="this.style.display='none';">
+                                    </div>
+                                    <span class="text-[9px] font-bold text-amber-300 leading-none mt-0.5">${t.skill2.levelRoman}</span>
+                                </div>
+                            ` : ''}
+                        </div>
+
+                        <div class="w-full bg-slate-950/80 rounded px-0.5 py-0.5 mt-1 border border-slate-800">
+                            <div class="text-[9px] font-bold text-purple-200 truncate leading-tight">${escapeHtml(t.rawString)}</div>
+                            <div class="text-[8px] font-mono text-purple-300 leading-tight">${t.power ? formatPower(t.power) : ''}</div>
+                        </div>
+                    </div>
+                `).join('');
+            }
+
+            function renderHeroFlagHTML() {
+                if (isTitanTeam) return '';
+                const cleanFlag = String(totemAbbrRaw || '').trim();
+                if (!cleanFlag) return '';
+                const flagLetter = cleanFlag.charAt(0);
+                const descText = String(totemSkillsRaw || '').trim();
+                const tooltipText = descText || `Flag: ${cleanFlag}`;
+
+                return `
+                    <img src="heroes/flags/${escapeHtml(flagLetter)}.png" width="160" height="160" alt="${escapeHtml(flagLetter)}" title="${escapeHtml(tooltipText)}" class="w-[50px] h-[50px] object-contain shadow-md shrink-0 self-start" onerror="this.style.display='none';">
+                `;
+            }
+
+            const totemsMarkup = renderTotemsHTML();
+            const flagMarkup = renderHeroFlagHTML();
+            const containerClass = !isTitanTeam ? "flex items-end gap-2 pt-4" : "flex items-center gap-2";
+
+            return `
+                <div class="${containerClass}">
+                    ${isAttacker && isTitanTeam ? totemsMarkup : ''}
+                    ${isAttacker && !isTitanTeam ? flagMarkup : ''}
+
+                    ${slotsArray.map(slot => {
+                        if (!slot.id) {
+                            return `
+                                <div class="flex flex-col items-center justify-between p-1 rounded-xl bg-slate-950 border border-slate-900 text-slate-700 text-center w-14 opacity-40">
+                                    <div class="w-[50px] h-[50px] rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center text-xs">?</div>
+                                    <span class="text-[9px]">-</span>
+                                </div>
+                            `;
+                        }
+
+                        const avatarUrl = getLocalAvatarUrlById(slot.id, slot.isPet, isTitanTeam);
+                        const petAvatarUrl = slot.indPetId ? getLocalAvatarUrlById(slot.indPetId, true, false) : '';
+
+                        return `
+                            <div class="flex flex-col items-center justify-between p-1 rounded-xl bg-slate-900/90 border border-slate-800 text-center relative" title="ID: ${slot.id}">
+                                <div class="relative w-[50px] h-[50px] rounded-full bg-slate-950 border-2 ${slot.isPet ? 'border-amber-400' : 'border-slate-700'} flex items-center justify-center overflow-hidden shadow-md">
+                                    <img src="${avatarUrl}" width="160" height="160" alt="${slot.id}" class="w-full h-full object-cover" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
+                                    <span class="text-[10px] font-bold text-white hidden">${slot.id}</span>
+                                    ${slot.isPet ? '<span class="absolute -bottom-1 -right-1 text-[8px] bg-slate-950 px-0.5 rounded-full border border-amber-500 z-10">🐾</span>' : ''}
+                                </div>
+
+                                ${slot.indPetId ? `
+                                    <div class="absolute -top-3 -right-3 w-[30px] h-[30px] rounded-full bg-slate-950 border-2 border-amber-400 overflow-hidden shadow-xl z-30" title="Pet ID: ${slot.indPetId}">
+                                        <img src="${petAvatarUrl}" width="80" height="80" alt="${slot.indPetId}" class="w-full h-full object-cover" onerror="this.style.display='none';">
+                                    </div>
+                                ` : ''}
+
+                                <div class="text-[10px] font-mono text-amber-400/90 mt-1 h-3 leading-tight">${slot.power ? formatPower(slot.power) : ''}</div>
+                            </div>
+                        `;
+                    }).join('')}
+
+                    ${!isAttacker && isTitanTeam ? totemsMarkup : ''}
+                    ${!isAttacker && !isTitanTeam ? flagMarkup : ''}
+                </div>
+            `;
+        }
+
+
+        function normalizeJsonSlotDefense(slotId, slotInfo, side) {
+            const cleanSide = side === 'our' ? 'our' : 'enemy';
+            const slotNum = Number(slotId);
+            const isTitanSlotType = isTitanSlot(slotNum);
+            const kind = isTitanSlotType ? 'titan' : 'hero';
+
+            const user = slotInfo && slotInfo.user ? slotInfo.user : {};
+            const userId = user.id != null ? String(user.id).trim() : '';
+            const userName = user.name ? String(user.name).trim() : `Slot ${slotNum}`;
+            const clanTitle = user.clanTitle ? String(user.clanTitle).trim() : '';
+            const lastLoginTime = Number(user.lastLoginTime || user.last_login_time || 0);
+
+            const rawTeams = Array.isArray(slotInfo?.team) ? slotInfo.team : [];
+            const teams = [];
+
+            rawTeams.forEach((teamEntry, teamIdx) => {
+                if (!teamEntry || typeof teamEntry !== 'object') return;
+
+                const members = [];
+                const powers = {};
+                const indPets = {};
+                let teamPower = 0;
+                let teamPetId = null;
+                let teamPetPower = 0;
+                let teamKind = kind;
+
+                const entries = Object.entries(teamEntry).sort((a, b) => Number(a[0]) - Number(b[0]));
+
+                entries.forEach(([posKey, unitObj]) => {
+                    if (!unitObj || typeof unitObj !== 'object') return;
+
+                    const unitType = String(unitObj.type || kind).toLowerCase();
+                    const unitId = Number(unitObj.id || 0);
+                    const rawUnitPower = parseCsvIntPower(unitObj.power || 0);
+                    const unitPower = rawUnitPower > 0 ? Math.round(rawUnitPower / 1000) : 0;
+
+                    if (unitType === 'titan') {
+                        teamKind = 'titan';
+                        if (unitId > 0) {
+                            members.push(unitId);
+                            if (rawUnitPower > 0) teamPower += rawUnitPower;
+                            if (unitPower > 0) powers[unitId] = unitPower;
+                        }
+                    } else if (unitType === 'pet') {
+                        if (unitId > 0) {
+                            teamPetId = unitId;
+                            if (rawUnitPower > 0) teamPower += rawUnitPower;
+                            teamPetPower = unitPower;
+                        }
+                    } else {
+                        teamKind = 'hero';
+                        if (unitId > 0) {
+                            members.push(unitId);
+                            if (rawUnitPower > 0) teamPower += rawUnitPower;
+                            if (unitPower > 0) powers[unitId] = unitPower;
+
+                            const petObj = unitObj.pet;
+                            if (petObj && typeof petObj === 'object') {
+                                const petId = Number(petObj.id || 0);
+                                if (petId > 0) {
+                                    indPets[unitId] = petId;
+                                }
+                            }
+                        }
+                    }
+                });
+
+                // Ordre de référence unifié : familier d'équipe en dernier pour les héros
+                if (teamKind === 'hero' && teamPetId !== null) {
+                    members.push(teamPetId);
+                    if (teamPetPower > 0) powers[teamPetId] = teamPetPower;
+                }
+
+                const isEmpty = members.length === 0;
+                const key = [...members].sort((a, b) => a - b).join(',');
+
+                teams.push({
+                    index: teamIdx,
+                    kind: teamKind,
+                    isEmpty,
+                    members,
+                    powers,
+                    power: teamPower,
+                    indPets,
+                    key
+                });
+            });
+
+            const hasDefense = teams.some(t => !t.isEmpty);
+
+            return {
+                slot: slotNum,
+                side: cleanSide,
+                fortification: FORTIFICATIONS.find(f => f.slots.includes(slotNum))?.name || '',
+                kind,
+                userId,
+                userName,
+                clanTitle,
+                lastLoginTime,
+                hasDefense,
+                teams
+            };
+        }
+
+        function buildNormalizedWarDefensesInMemory(warData) {
+            const ourDefenses = {};
+            const enemyDefenses = {};
+
+            const ourSlots = warData?.data?.ourSlots || {};
+            const enemySlots = warData?.data?.enemySlots || {};
+
+            for (let sId = 1; sId <= 30; sId++) {
+                const key = String(sId);
+                if (ourSlots[key] !== undefined) {
+                    ourDefenses[sId] = normalizeJsonSlotDefense(sId, ourSlots[key], 'our');
+                }
+                if (enemySlots[key] !== undefined) {
+                    enemyDefenses[sId] = normalizeJsonSlotDefense(sId, enemySlots[key], 'enemy');
+                }
+            }
+
+            appState.ourDefenses = ourDefenses;
+            appState.enemyDefenses = enemyDefenses;
+        }
+
         function updateDatabaseUI() {
             const hMeta = document.getElementById('heroMeta');
             const tMeta = document.getElementById('titanMeta');
@@ -1205,11 +1640,26 @@ function mergeUniqueRows(existingRows, newRows) {
                     let attName = row['att name'] || row['attacker name'] || 'Unknown';
                     let pts = row['points'] || '0';
 
+                    const normKind = targetIsTitan ? 'titan' : 'hero';
                     items.push({
                         date: datePart,
                         attackerName: attName,
                         points: pts,
                         dateTimeFull: dateTime,
+                        attTeam: normalizeCsvTeam(
+                            row['att team'] || row['attacker team'] || '',
+                            true,
+                            normKind,
+                            row['att power'] || row['attacker power'] || row['power'] || null,
+                            row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                        ),
+                        defTeam: normalizeCsvTeam(
+                            row['team'] || row['defender team'] || row['target team'] || '',
+                            false,
+                            normKind,
+                            row['def power'] || row['defender power'] || row['target power'] || null,
+                            row['defender pet'] || row['def pet'] || row['defender pets'] || ''
+                        ),
                         rawRow: row
                     });
                 });
@@ -1243,6 +1693,16 @@ function mergeUniqueRows(existingRows, newRows) {
 
             renderBattleModalContent(b);
             document.getElementById('battleModal').classList.remove('hidden');
+        }
+
+
+        function getNormalizedDefenseTeamForSlot(slotNum, viewMode = appState.currentView) {
+            const sNum = Number(slotNum);
+            const defensesMap = viewMode === 'defenses' ? appState.ourDefenses : appState.enemyDefenses;
+            const slotDef = defensesMap && defensesMap[sNum] ? defensesMap[sNum] : null;
+            if (!slotDef || !Array.isArray(slotDef.teams)) return null;
+            const firstTeam = slotDef.teams.find(t => t && !t.isEmpty && Array.isArray(t.members) && t.members.length > 0);
+            return firstTeam ? { slotDef, team: firstTeam } : null;
         }
 
         function renderBattleModalContent(b) {
@@ -1302,29 +1762,63 @@ function mergeUniqueRows(existingRows, newRows) {
 
                 return `
                     <select onchange="onSelectHistoryBattle(this.value)" class="w-full text-[11px] bg-slate-900 text-slate-200 border border-slate-800 rounded px-2 py-1 outline-none mt-2 focus:border-amber-500/50 cursor-pointer">
-                        <option value="" disabled>History (${sortedHistory.length} attack(s))...</option>
+                        <option value="" selected>History (${sortedHistory.length} attack(s))...</option>
                         ${optionsHTML}
                     </select>
                 `;
             }
 
-            const topBlockHTML = b.isUnattackedSlot ? `
-                <!-- 1. BLOC HAUT : Slot non attaqué à cette date -->
-                <div class="flex flex-col sm:flex-row items-center justify-between bg-slate-950 p-4 rounded-xl border border-slate-800 gap-4 text-xs">
-                    <div class="flex items-center gap-4 flex-1">
-                        <div class="flex flex-col items-center justify-center min-w-[70px] border-r border-slate-800 pr-4">
-                            <span class="font-mono font-bold text-slate-200 text-sm">${datePart}</span>
-                            <span class="font-mono text-slate-400 text-xs">${timePart}</span>
-                        </div>
-                        <div class="flex items-center gap-3 flex-wrap">
-                            <span class="font-bold text-amber-300 bg-amber-950/40 border border-amber-600/30 px-2 py-1 rounded">S${b.slot}</span>
-                            <span class="font-bold text-orange-400 text-sm">${escapeHtml(b.defender)}</span>
-                            <span class="text-slate-400 italic">No attack recorded on this date — select a previous battle in the log below.</span>
-                        </div>
+            const convertCSVDateFormatForTop = (str) => {
+                if (!str) return 0;
+                const matches = String(str).match(/(\d{2})[/-](\d{2})\s+(\d{2}):(\d{2})/);
+                if (!matches) return 0;
+                const [, day, month, hour, min] = matches;
+                return parseInt(`2026${month}${day}${hour}${min}`, 10);
+            };
+            const sortedHistoryTop = [...defenderAttacksHistory].sort((a, bItem) => {
+                return convertCSVDateFormatForTop(bItem.dateTimeFull || bItem['date time']) - convertCSVDateFormatForTop(a.dateTimeFull || a['date time']);
+            });
+            const latestHistoryItem = sortedHistoryTop.length > 0 ? sortedHistoryTop[0] : null;
+
+            const defenseEntry = b.isUnattackedSlot ? getNormalizedDefenseTeamForSlot(b.slot, viewMode) : null;
+            const defenseTeamGridHTML = defenseEntry
+                ? renderNormalizedTeamGrid(defenseEntry.team, false)
+                : `<span class="text-slate-500 italic">Defense lineup unavailable</span>`;
+            const defensePowerLabel = defenseEntry && defenseEntry.team.power
+                ? formatPower(defenseEntry.team.power)
+                : (b.defPower || '0');
+
+            let topBlockHTML = '';
+            if (b.isUnattackedSlot) {
+                topBlockHTML = `
+                <!-- 1. BLOC HAUT : Slot non attaqué -> défense actuelle du JSON sur la partie droite -->
+                <div class="flex items-center justify-between bg-slate-950 p-4 rounded-xl border border-amber-500/30 gap-4 overflow-x-auto text-xs">
+                    <div class="flex flex-col items-center justify-center min-w-[70px] border-r border-slate-800 pr-4">
+                        <span class="font-mono font-bold text-amber-300 text-sm">${datePart}</span>
+                        <span class="font-mono text-slate-400 text-xs">${timePart}</span>
                     </div>
-                    <span class="font-mono font-bold text-slate-400 text-sm">+${b.points}</span>
+
+                    <div class="flex flex-col space-y-1 flex-1 items-center justify-center text-slate-500 italic">
+                        No attacker
+                    </div>
+
+                    <span class="text-slate-600 font-bold text-sm px-2">VS</span>
+
+                    <div class="flex flex-col space-y-1 flex-1">
+                        <div class="flex items-center gap-2 text-[11px] px-1">
+                            <span class="font-bold text-orange-400 truncate max-w-[180px]">${escapeHtml(b.defender)}</span>
+                            <span class="font-mono text-purple-300 font-bold bg-purple-950/60 border border-purple-800/50 px-2 py-0.5 rounded shadow-sm">${defensePowerLabel}</span>
+                        </div>
+                        ${defenseTeamGridHTML}
+                    </div>
+
+                    <div class="flex items-center justify-center min-w-[70px] border-l border-slate-800 pl-4">
+                        <span class="font-mono font-black text-xl text-slate-400">+${b.points}</span>
+                    </div>
                 </div>
-            ` : `
+                `;
+            } else {
+                topBlockHTML = `
                 <!-- 1. BLOC HAUT : Le combat de référence du slot -->
                 <div class="flex items-center justify-between bg-slate-950 p-4 rounded-xl border border-slate-800 gap-4 overflow-x-auto text-xs">
                     <div class="flex flex-col items-center justify-center min-w-[70px] border-r border-slate-800 pr-4">
@@ -1337,7 +1831,7 @@ function mergeUniqueRows(existingRows, newRows) {
                             <span class="font-bold text-cyan-400 truncate max-w-[180px]">${escapeHtml(b.attacker)}</span>
                             <span class="font-mono text-cyan-300 font-bold bg-cyan-950/60 border border-cyan-800/50 px-2 py-0.5 rounded shadow-sm">${b.attPower || '0'}</span>
                         </div>
-                        ${renderTeamGrid(b.rawAttTeam, true, isTitan, b.attTotem, b.attTotemSkills, b.attIndPets)}
+                        ${b.attTeam ? renderNormalizedTeamGrid(b.attTeam, true, b.attTotem, b.attTotemSkills) : renderTeamGrid(b.rawAttTeam, true, isTitan, b.attTotem, b.attTotemSkills, b.attIndPets)}
                     </div>
 
                     <span class="text-slate-600 font-bold text-sm px-2">VS</span>
@@ -1347,14 +1841,15 @@ function mergeUniqueRows(existingRows, newRows) {
                             <span class="font-bold text-orange-400 truncate max-w-[180px]">${escapeHtml(b.defender)}</span>
                             <span class="font-mono text-purple-300 font-bold bg-purple-950/60 border border-purple-800/50 px-2 py-0.5 rounded shadow-sm">${b.defPower || '0'}</span>
                         </div>
-                        ${renderTeamGrid(b.rawDefTeam, false, isTitan, b.defTotem, b.defTotemSkills, b.defIndPets)}
+                        ${b.defTeam ? renderNormalizedTeamGrid(b.defTeam, false, b.defTotem, b.defTotemSkills) : renderTeamGrid(b.rawDefTeam, false, isTitan, b.defTotem, b.defTotemSkills, b.defIndPets)}
                     </div>
 
                     <div class="flex items-center justify-center min-w-[70px] border-l border-slate-800 pl-4">
                         <span class="font-mono font-black text-xl ${pointsColorClass}">+${b.points}</span>
                     </div>
                 </div>
-            `;
+                `;
+            }
 
             // Structure en 3 blocs verticaux distincts et en pleine largeur
             contentEl.innerHTML = `
@@ -1446,7 +1941,7 @@ function mergeUniqueRows(existingRows, newRows) {
                                 <span class="font-bold text-cyan-400 truncate max-w-[180px]">${escapeHtml(attackerName)}</span>
                                 <span class="font-mono text-cyan-300 font-bold bg-cyan-950/60 border border-cyan-800/50 px-2 py-0.5 rounded shadow-sm">${attPower}</span>
                             </div>
-                            ${renderTeamGrid(rawAttTeam, true, isTitan, attTotem, attTotemSkills, attIndPets)}
+                            ${selectedItem.attTeam ? renderNormalizedTeamGrid(selectedItem.attTeam, true, attTotem, attTotemSkills) : renderTeamGrid(rawAttTeam, true, isTitan, attTotem, attTotemSkills, attIndPets)}
                         </div>
 
                         <span class="text-slate-600 font-bold text-sm px-2">VS</span>
@@ -1456,7 +1951,7 @@ function mergeUniqueRows(existingRows, newRows) {
                                 <span class="font-bold text-orange-400 truncate max-w-[180px]">${escapeHtml(defenderName)}</span>
                                 <span class="font-mono text-purple-300 font-bold bg-purple-950/60 border border-purple-800/50 px-2 py-0.5 rounded shadow-sm">${defPower}</span>
                             </div>
-                            ${renderTeamGrid(rawDefTeam, false, isTitan, defTotem, defTotemSkills, defIndPets)}
+                            ${selectedItem.defTeam ? renderNormalizedTeamGrid(selectedItem.defTeam, false, defTotem, defTotemSkills) : renderTeamGrid(rawDefTeam, false, isTitan, defTotem, defTotemSkills, defIndPets)}
                         </div>
 
                         <div class="flex items-center justify-center min-w-[70px] border-l border-slate-800 pl-4">
@@ -1790,7 +2285,21 @@ function mergeUniqueRows(existingRows, newRows) {
                                     attTotem: row['A flag/totem'] || row['att totem'] || '',
                                     attTotemSkills: row['A flag desc/Totem skills'] || row['att totem skills'] || '',
                                     defTotem: row['D flag/totem'] || row['def totem'] || '',
-                                    defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || ''
+                                    defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || '',
+                                    attTeam: normalizeCsvTeam(
+                                        row['att team'] || row['attacker team'] || '',
+                                        true,
+                                        typeLabel === 'Titan' ? 'titan' : 'hero',
+                                        row['att power'] || row['attacker power'] || row['power'] || null,
+                                        row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                                    ),
+                                    defTeam: normalizeCsvTeam(
+                                        row['team'] || row['defender team'] || row['target team'] || '',
+                                        false,
+                                        typeLabel === 'Titan' ? 'titan' : 'hero',
+                                        row['def power'] || row['defender power'] || row['target power'] || null,
+                                        row['defender pet'] || row['def pet'] || row['defender pets'] || ''
+                                    )
                                 };
                                 window._activeBattlesMap.set(bId, bObj);
                                 rawAttacksList.push(bObj);
@@ -1819,7 +2328,21 @@ function mergeUniqueRows(existingRows, newRows) {
                                     attTotem: row['A flag/totem'] || row['att totem'] || '',
                                     attTotemSkills: row['A flag desc/Totem skills'] || row['att totem skills'] || '',
                                     defTotem: row['D flag/totem'] || row['def totem'] || '',
-                                    defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || ''
+                                    defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || '',
+                                    attTeam: normalizeCsvTeam(
+                                        row['att team'] || row['attacker team'] || '',
+                                        true,
+                                        typeLabel === 'Titan' ? 'titan' : 'hero',
+                                        row['att power'] || row['attacker power'] || row['power'] || null,
+                                        row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                                    ),
+                                    defTeam: normalizeCsvTeam(
+                                        row['team'] || row['defender team'] || row['target team'] || '',
+                                        false,
+                                        typeLabel === 'Titan' ? 'titan' : 'hero',
+                                        row['def power'] || row['defender power'] || row['target power'] || null,
+                                        row['defender pet'] || row['def pet'] || row['defender pets'] || ''
+                                    )
                                 };
                                 window._activeBattlesMap.set(bId, bObj);
                                 rawAttacksList.push(bObj);
@@ -1847,8 +2370,12 @@ function mergeUniqueRows(existingRows, newRows) {
                 let tempSlotPoints = {};
                 for (let sId = 1; sId <= 30; sId++) {
                     let slotInfo = activeSlotsTarget[String(sId)];
+                    const normDefensesMap = isDefenseMode ? appState.ourDefenses : appState.enemyDefenses;
+                    const normDef = normDefensesMap ? normDefensesMap[sId] : null;
                     let teamArr = slotInfo?.team;
-                    let isEmptyTeam = !teamArr || teamArr.length === 0 || (Array.isArray(teamArr) && teamArr.length === 1 && Object.keys(teamArr[0]).length === 0);
+                    let isEmptyTeam = normDef
+                        ? !normDef.hasDefense
+                        : (!teamArr || teamArr.length === 0 || (Array.isArray(teamArr) && teamArr.length === 1 && Object.keys(teamArr[0]).length === 0));
 
                     if (isEmptyTeam) {
                         tempSlotPoints[sId] = (sId <= 9) ? 20 : 0;
