@@ -125,6 +125,44 @@ const PET_ABBR_TO_ID = new Map([
 	['gar',6012]
 ]);
 
+const ID_TO_DESC = new Map([
+	[1, 'T'],
+	[2, 'P'],
+	[3, 'D'],
+	[4, 'R'],
+	[5, 'W'],
+	[6, 'F'],
+	[7, 'E'],
+	[8, 'V'],
+	[9, 'B'],
+	[10, 'S'],
+	[11, 'I'],
+	[12, 'J'],
+	[4500, 'LF'],
+	[4501, 'SD'],
+	[4502, 'IA'],
+	[4503, 'WD'],
+	[4504, 'GA'],
+	[4505, 'NF'],
+	[4506, 'PA'],
+	[4507, 'PZ'],
+	[4508, 'EA'],
+	[4509, 'FD'],
+	[4510, 'DW'],
+	[4511, 'MC'],
+	[4512, 'DM'],
+	[4513, 'MS'],
+	[4514, 'TC'],
+	[4515, 'CE'],
+	[4516, 'DV'],
+	['dark', 'D'],
+	['distorsion', 'X'],
+	['earth', 'E'],
+	['fire', 'F'],
+	['light', 'L'],
+	['water', 'W']
+]);
+
 // from an abbreviation, return the ID thanks to the above mapping tables
 function resolveUnitId(abbr, category) {
     if (!abbr || abbr === '###') return null;
