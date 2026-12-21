@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Guild Wars Board - v2.4</title>
+    <title>Guild Wars Board - v2.5</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 	<!-- Firebase App (Base SDK) -->
@@ -23,9 +23,9 @@
         <header class="flex flex-col md:flex-row justify-between items-center border-b border-slate-800 pb-4 gap-4">
             <div>
                 <h1 class="text-2xl font-bold text-amber-400 flex items-center gap-2">
-                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.4</span>
+                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.5</span>
                 </h1>
-                <p class="text-xs text-slate-400">v2.4: Displays the defense teams (1st draft)</p>
+                <p class="text-xs text-slate-400">v2.5: Displays the defense teams (add flags & totems)</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
                 <span id="globalStatus" class="text-xs bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg text-slate-400">Database ready</span>
@@ -918,7 +918,7 @@ function mergeUniqueRows(existingRows, newRows) {
             return parseInt(`2026${month}${day}${hour}${min}`, 10);
         }
 
-        function normalizeCsvTeam(rawStr, isAttacker, kind, explicitPowerRaw = null, individualPetsRaw = '') {
+        function normalizeCsvTeam(rawStr, isAttacker, kind, explicitPowerRaw = null, individualPetsRaw = '', totemRaw = '', totemDescRaw = '') {
             const cleanKind = kind === 'titan' ? 'titan' : 'hero';
             const parsed = parseTeamString(rawStr, isAttacker, cleanKind === 'titan');
 
@@ -985,6 +985,8 @@ function mergeUniqueRows(existingRows, newRows) {
                 powers,
                 power: parseCsvTeamPower(explicitPowerRaw),
                 indPets,
+                totem: String(totemRaw || '').trim(),
+                totemDesc: String(totemDescRaw || '').trim(),
                 key: sortedKey
             };
         }
@@ -1008,19 +1010,19 @@ function mergeUniqueRows(existingRows, newRows) {
                     true,
                     cleanKind,
                     row['att power'] || row['attacker power'] || row['power'] || null,
-                    row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                    row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
+                    row['A flag/totem'] || row['att totem'] || '',
+                    row['A flag desc/Totem skills'] || row['att totem skills'] || ''
                 ),
                 defTeam: normalizeCsvTeam(
                     row['team'] || row['defender team'] || row['target team'] || '',
                     false,
                     cleanKind,
                     row['def power'] || row['defender power'] || row['target power'] || null,
-                    row['defender pet'] || row['def pet'] || row['defender pets'] || ''
-                ),
-                attTotem: row['A flag/totem'] || row['att totem'] || '',
-                attTotemSkills: row['A flag desc/Totem skills'] || row['att totem skills'] || '',
-                defTotem: row['D flag/totem'] || row['def totem'] || '',
-                defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || ''
+                    row['defender pet'] || row['def pet'] || row['defender pets'] || '',
+                    row['D flag/totem'] || row['def totem'] || '',
+                    row['D flag desc/Totem skills'] || row['def totem skills'] || ''
+                )
             };
         }
 
@@ -1048,10 +1050,12 @@ function mergeUniqueRows(existingRows, newRows) {
             return `${folder}/${id}.png`;
         }
 
-        function renderNormalizedTeamGrid(teamObj, isAttacker, totemAbbrRaw = '', totemSkillsRaw = '') {
+        function renderNormalizedTeamGrid(teamObj, isAttacker) {
             if (!teamObj || !Array.isArray(teamObj.members)) return '';
 
             const isTitanTeam = teamObj.kind === 'titan';
+            const totemAbbrRaw = teamObj.totem || '';
+            const totemSkillsRaw = teamObj.totemDesc || '';
             const totemsList = isTitanTeam ? parseTotemsWithSkills(totemAbbrRaw, totemSkillsRaw) : [];
 
             // Sépare les combattants (héros/titans) et le familier d'équipe (stocké en dernier dans members)
@@ -1178,6 +1182,121 @@ function mergeUniqueRows(existingRows, newRows) {
         }
 
 
+        const DOUBLE_COUNT_TITAN_IDS = new Set(['4004', '4014', '4024']);
+        const ELEMENT_THRESHOLDS = {
+            dark: 2,
+            light: 2,
+            fire: 3,
+            earth: 3,
+            water: 3
+        };
+        function resolveElementDesc(element) {
+            if (element === null || element === undefined || element === '') return '';
+            if (typeof ID_TO_DESC === 'undefined' || !(ID_TO_DESC instanceof Map)) return '';
+
+            const raw = String(element).trim();
+            const lower = raw.toLowerCase();
+
+            // Une Map JS accepte sans problème un mélange de clés numériques et chaînes
+            if (ID_TO_DESC.has(element)) return String(ID_TO_DESC.get(element)).trim();
+            if (/^\d+$/.test(raw) && ID_TO_DESC.has(Number(raw))) return String(ID_TO_DESC.get(Number(raw))).trim();
+            if (ID_TO_DESC.has(raw)) return String(ID_TO_DESC.get(raw)).trim();
+            if (ID_TO_DESC.has(lower)) return String(ID_TO_DESC.get(lower)).trim();
+
+            return '';
+        }
+
+        function formatTotemSkills(rawSkills) {
+            if (!Array.isArray(rawSkills) || rawSkills.length === 0) return [];
+            return rawSkills
+                .slice(0, 2)
+                .map(skill => {
+                    if (!skill || typeof skill !== 'object') return '';
+                    const code = resolveElementDesc(skill.skillId);
+                    const lvl = skill.level ?? '';
+                    if (!code || lvl === '') return '';
+                    return `${code}${lvl}`;
+                })
+                .filter(Boolean);
+        }
+
+        function extractTitanTotemsFromTeam(teamObj) {
+            if (!teamObj || typeof teamObj !== 'object') return [];
+
+            const counts = new Map();
+            const bestByElement = new Map();
+            const keys = Object.keys(teamObj).sort((a, b) => Number(a) - Number(b));
+
+            for (const key of keys) {
+                const unit = teamObj[key];
+                if (!unit || typeof unit !== 'object') continue;
+                if (String(unit.type || '').toLowerCase() !== 'titan') continue;
+
+                const element = unit.element ? String(unit.element).trim().toLowerCase() : '';
+                if (!element) continue;
+
+                // Règle 2 : les titans 4004 (eau), 4014 (feu) et 4024 (terre) comptent double
+                const idStr = String(unit.id ?? '');
+                const weight =
+                    (element === 'water' || element === 'fire' || element === 'earth') &&
+                    DOUBLE_COUNT_TITAN_IDS.has(idStr)
+                        ? 2
+                        : 1;
+                counts.set(element, (counts.get(element) ?? 0) + weight);
+
+                // Règle 3 : si elementSpiritLevel est égal à 0 (ou <= 0), le joueur n'a pas le totem
+                const star = Number(unit.elementSpiritStar ?? 0);
+                const level = Number(unit.elementSpiritLevel ?? 0);
+                if (level <= 0) continue;
+
+                const skills = formatTotemSkills(unit.elementSpiritSkills);
+
+                const current = bestByElement.get(element);
+                if (
+                    !current ||
+                    star > current.star ||
+                    (star === current.star && level > current.level)
+                ) {
+                    bestByElement.set(element, { element, star, level, skills });
+                }
+            }
+
+            // Règle 1 : filtrage par seuil (dark/light >= 2, water/fire/earth >= 3)
+            const eligible = [];
+            for (const [element, totem] of bestByElement.entries()) {
+                const minRequired = ELEMENT_THRESHOLDS[element] ?? 2;
+                if ((counts.get(element) ?? 0) >= minRequired) {
+                    eligible.push(totem);
+                }
+            }
+
+            // Plafond à 2 totems (priorité : étoiles décroissantes, puis niveau décroissant)
+            eligible.sort((a, b) => b.star - a.star || b.level - a.level);
+            return eligible.slice(0, 2);
+        }
+
+        function formatJsonTotemsForSlot(slotInfo, teamObj = null) {
+            const targetTeam = teamObj || (Array.isArray(slotInfo?.team) ? slotInfo.team[0] : null);
+            const eligibleTotems = extractTitanTotemsFromTeam(targetTeam);
+
+            if (eligibleTotems.length === 0) {
+                return { totem: '', totemDesc: '' };
+            }
+
+            const formattedTotems = eligibleTotems.map(t => {
+                const desc = resolveElementDesc(t.element);
+                return `${desc}${t.star}-${t.level}`;
+            });
+
+            // Jusqu'à 2 skills par totem, donc au max 4 skills dans totemDesc
+            const formattedSkills = eligibleTotems.flatMap(t => t.skills || []).slice(0, 4);
+
+            return {
+                totem: formattedTotems.join(' '),
+                totemDesc: formattedSkills.join(' ')
+            };
+        }
+
         function normalizeJsonSlotDefense(slotId, slotInfo, side) {
             const cleanSide = side === 'our' ? 'our' : 'enemy';
             const slotNum = Number(slotId);
@@ -1266,6 +1385,32 @@ function mergeUniqueRows(existingRows, newRows) {
                 });
             });
 
+            const rawBanner = slotInfo?.banner;
+            let bannerId = null;
+            if (rawBanner && typeof rawBanner === 'object') {
+                const candidateId = rawBanner.id ?? rawBanner.bannerId ?? rawBanner.flagId ?? null;
+                if (candidateId !== null && candidateId !== undefined && candidateId !== '' && !Number.isNaN(Number(candidateId))) {
+                    bannerId = Number(candidateId);
+                }
+            } else if (rawBanner !== null && rawBanner !== undefined && rawBanner !== '' && !Number.isNaN(Number(rawBanner))) {
+                bannerId = Number(rawBanner);
+            }
+
+            const bannerTotemAbbr = (bannerId !== null && typeof ID_TO_DESC !== 'undefined')
+                ? (ID_TO_DESC.get(bannerId) || '')
+                : '';
+
+            teams.forEach(t => {
+                if (t.kind === 'hero') {
+                    t.totem = bannerTotemAbbr;
+                    t.totemDesc = '';
+                } else {
+                    const titanTotemInfo = formatJsonTotemsForSlot(slotInfo, rawTeams[t.index] || null);
+                    t.totem = titanTotemInfo.totem;
+                    t.totemDesc = titanTotemInfo.totemDesc;
+                }
+            });
+
             const hasDefense = teams.some(t => !t.isEmpty);
 
             return {
@@ -1273,6 +1418,7 @@ function mergeUniqueRows(existingRows, newRows) {
                 side: cleanSide,
                 fortification: FORTIFICATIONS.find(f => f.slots.includes(slotNum))?.name || '',
                 kind,
+                banner: bannerId,
                 userId,
                 userName,
                 clanTitle,
@@ -1651,14 +1797,18 @@ function mergeUniqueRows(existingRows, newRows) {
                             true,
                             normKind,
                             row['att power'] || row['attacker power'] || row['power'] || null,
-                            row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                            row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
+                            row['A flag/totem'] || row['att totem'] || '',
+                            row['A flag desc/Totem skills'] || row['att totem skills'] || ''
                         ),
                         defTeam: normalizeCsvTeam(
                             row['team'] || row['defender team'] || row['target team'] || '',
                             false,
                             normKind,
                             row['def power'] || row['defender power'] || row['target power'] || null,
-                            row['defender pet'] || row['def pet'] || row['defender pets'] || ''
+                            row['defender pet'] || row['def pet'] || row['defender pets'] || '',
+                            row['D flag/totem'] || row['def totem'] || '',
+                            row['D flag desc/Totem skills'] || row['def totem skills'] || ''
                         ),
                         rawRow: row
                     });
@@ -1831,7 +1981,7 @@ function mergeUniqueRows(existingRows, newRows) {
                             <span class="font-bold text-cyan-400 truncate max-w-[180px]">${escapeHtml(b.attacker)}</span>
                             <span class="font-mono text-cyan-300 font-bold bg-cyan-950/60 border border-cyan-800/50 px-2 py-0.5 rounded shadow-sm">${b.attPower || '0'}</span>
                         </div>
-                        ${b.attTeam ? renderNormalizedTeamGrid(b.attTeam, true, b.attTotem, b.attTotemSkills) : renderTeamGrid(b.rawAttTeam, true, isTitan, b.attTotem, b.attTotemSkills, b.attIndPets)}
+                        ${b.attTeam ? renderNormalizedTeamGrid(b.attTeam, true) : renderTeamGrid(b.rawAttTeam, true, isTitan, b.attTotem, b.attTotemSkills, b.attIndPets)}
                     </div>
 
                     <span class="text-slate-600 font-bold text-sm px-2">VS</span>
@@ -1841,7 +1991,7 @@ function mergeUniqueRows(existingRows, newRows) {
                             <span class="font-bold text-orange-400 truncate max-w-[180px]">${escapeHtml(b.defender)}</span>
                             <span class="font-mono text-purple-300 font-bold bg-purple-950/60 border border-purple-800/50 px-2 py-0.5 rounded shadow-sm">${b.defPower || '0'}</span>
                         </div>
-                        ${b.defTeam ? renderNormalizedTeamGrid(b.defTeam, false, b.defTotem, b.defTotemSkills) : renderTeamGrid(b.rawDefTeam, false, isTitan, b.defTotem, b.defTotemSkills, b.defIndPets)}
+                        ${b.defTeam ? renderNormalizedTeamGrid(b.defTeam, false) : renderTeamGrid(b.rawDefTeam, false, isTitan, b.defTotem, b.defTotemSkills, b.defIndPets)}
                     </div>
 
                     <div class="flex items-center justify-center min-w-[70px] border-l border-slate-800 pl-4">
@@ -1941,7 +2091,7 @@ function mergeUniqueRows(existingRows, newRows) {
                                 <span class="font-bold text-cyan-400 truncate max-w-[180px]">${escapeHtml(attackerName)}</span>
                                 <span class="font-mono text-cyan-300 font-bold bg-cyan-950/60 border border-cyan-800/50 px-2 py-0.5 rounded shadow-sm">${attPower}</span>
                             </div>
-                            ${selectedItem.attTeam ? renderNormalizedTeamGrid(selectedItem.attTeam, true, attTotem, attTotemSkills) : renderTeamGrid(rawAttTeam, true, isTitan, attTotem, attTotemSkills, attIndPets)}
+                            ${selectedItem.attTeam ? renderNormalizedTeamGrid(selectedItem.attTeam, true) : renderTeamGrid(rawAttTeam, true, isTitan, attTotem, attTotemSkills, attIndPets)}
                         </div>
 
                         <span class="text-slate-600 font-bold text-sm px-2">VS</span>
@@ -1951,7 +2101,7 @@ function mergeUniqueRows(existingRows, newRows) {
                                 <span class="font-bold text-orange-400 truncate max-w-[180px]">${escapeHtml(defenderName)}</span>
                                 <span class="font-mono text-purple-300 font-bold bg-purple-950/60 border border-purple-800/50 px-2 py-0.5 rounded shadow-sm">${defPower}</span>
                             </div>
-                            ${selectedItem.defTeam ? renderNormalizedTeamGrid(selectedItem.defTeam, false, defTotem, defTotemSkills) : renderTeamGrid(rawDefTeam, false, isTitan, defTotem, defTotemSkills, defIndPets)}
+                            ${selectedItem.defTeam ? renderNormalizedTeamGrid(selectedItem.defTeam, false) : renderTeamGrid(rawDefTeam, false, isTitan, defTotem, defTotemSkills, defIndPets)}
                         </div>
 
                         <div class="flex items-center justify-center min-w-[70px] border-l border-slate-800 pl-4">
@@ -2282,23 +2432,23 @@ function mergeUniqueRows(existingRows, newRows) {
                                     rawDefTeam: row['team'] || row['defender team'] || row['target team'] || '',
                                     attIndPets: row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
                                     defIndPets: row['defender pet'] || row['def pet'] || row['defender pets'] || '',
-                                    attTotem: row['A flag/totem'] || row['att totem'] || '',
-                                    attTotemSkills: row['A flag desc/Totem skills'] || row['att totem skills'] || '',
-                                    defTotem: row['D flag/totem'] || row['def totem'] || '',
-                                    defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || '',
                                     attTeam: normalizeCsvTeam(
                                         row['att team'] || row['attacker team'] || '',
                                         true,
                                         typeLabel === 'Titan' ? 'titan' : 'hero',
                                         row['att power'] || row['attacker power'] || row['power'] || null,
-                                        row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                                        row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
+                                        row['A flag/totem'] || row['att totem'] || '',
+                                        row['A flag desc/Totem skills'] || row['att totem skills'] || ''
                                     ),
                                     defTeam: normalizeCsvTeam(
                                         row['team'] || row['defender team'] || row['target team'] || '',
                                         false,
                                         typeLabel === 'Titan' ? 'titan' : 'hero',
                                         row['def power'] || row['defender power'] || row['target power'] || null,
-                                        row['defender pet'] || row['def pet'] || row['defender pets'] || ''
+                                        row['defender pet'] || row['def pet'] || row['defender pets'] || '',
+                                        row['D flag/totem'] || row['def totem'] || '',
+                                        row['D flag desc/Totem skills'] || row['def totem skills'] || ''
                                     )
                                 };
                                 window._activeBattlesMap.set(bId, bObj);
@@ -2325,23 +2475,23 @@ function mergeUniqueRows(existingRows, newRows) {
                                     rawDefTeam: row['team'] || row['defender team'] || row['target team'] || '',
                                     attIndPets: row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
                                     defIndPets: row['defender pet'] || row['def pet'] || row['defender pets'] || '',
-                                    attTotem: row['A flag/totem'] || row['att totem'] || '',
-                                    attTotemSkills: row['A flag desc/Totem skills'] || row['att totem skills'] || '',
-                                    defTotem: row['D flag/totem'] || row['def totem'] || '',
-                                    defTotemSkills: row['D flag desc/Totem skills'] || row['def totem skills'] || '',
                                     attTeam: normalizeCsvTeam(
                                         row['att team'] || row['attacker team'] || '',
                                         true,
                                         typeLabel === 'Titan' ? 'titan' : 'hero',
                                         row['att power'] || row['attacker power'] || row['power'] || null,
-                                        row['attacker pet'] || row['att pet'] || row['attacker pets'] || ''
+                                        row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
+                                        row['A flag/totem'] || row['att totem'] || '',
+                                        row['A flag desc/Totem skills'] || row['att totem skills'] || ''
                                     ),
                                     defTeam: normalizeCsvTeam(
                                         row['team'] || row['defender team'] || row['target team'] || '',
                                         false,
                                         typeLabel === 'Titan' ? 'titan' : 'hero',
                                         row['def power'] || row['defender power'] || row['target power'] || null,
-                                        row['defender pet'] || row['def pet'] || row['defender pets'] || ''
+                                        row['defender pet'] || row['def pet'] || row['defender pets'] || '',
+                                        row['D flag/totem'] || row['def totem'] || '',
+                                        row['D flag desc/Totem skills'] || row['def totem skills'] || ''
                                     )
                                 };
                                 window._activeBattlesMap.set(bId, bObj);
