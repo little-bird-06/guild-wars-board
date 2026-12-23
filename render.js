@@ -150,8 +150,10 @@ const ELEMENT_THRESHOLDS = {
 function updateDatabaseUI() {
     const hMeta = document.getElementById('heroMeta');
     const tMeta = document.getElementById('titanMeta');
-    if (hMeta) hMeta.innerText = `${appState.heroes.length} heroes`;
-    if (tMeta) tMeta.innerText = `${appState.titans.length} titans`;
+    const heroCount = Array.isArray(appState.heroBattles) ? appState.heroBattles.length : 0;
+    const titanCount = Array.isArray(appState.titanBattles) ? appState.titanBattles.length : 0;
+    if (hMeta) hMeta.innerText = `${heroCount} heroes`;
+    if (tMeta) tMeta.innerText = `${titanCount} titans`;
 }
 
 
@@ -234,8 +236,8 @@ function updateNavigationUI() {
     }
     if (!appState.activeKey || !appState.wars[appState.activeKey]) appState.activeKey = keys[0];
     const activeData = appState.wars[appState.activeKey];
-    const warDateObj = extractDateForWar(appState.activeKey, activeData);
-    dateTextEl.innerText = warDateObj.fullDate;
+    const warDate = extractDateForWar(appState.activeKey, activeData);
+    dateTextEl.innerText = formatWarDateDisplay(warDate);
 }
 
 
@@ -245,7 +247,9 @@ function renderDashboard() {
     if (!dash) return;
 
     if (!appState.activeKey || !appState.wars[appState.activeKey]) {
-        if (statusEl) statusEl.innerText = `✅ Active DB: 0 war(s) | ${appState.heroes.length + appState.titans.length} tot. battles`;
+        const totalBattles = (Array.isArray(appState.heroBattles) ? appState.heroBattles.length : 0)
+            + (Array.isArray(appState.titanBattles) ? appState.titanBattles.length : 0);
+        if (statusEl) statusEl.innerText = `✅ Active DB: 0 war(s) | ${totalBattles} tot. battles`;
         dash.innerHTML = `
             <div class="bg-slate-900 border border-slate-800 p-12 rounded-xl text-center text-slate-400 shadow-lg">
                 <div class="text-xl font-medium text-slate-300 mb-2">No active war</div>
@@ -255,7 +259,9 @@ function renderDashboard() {
         return;
     }
 
-    if (statusEl) statusEl.innerText = `✅ Active DB: ${Object.keys(appState.wars).length} war(s) | ${appState.heroes.length + appState.titans.length} tot. battles`;
+    const totalBattles = (Array.isArray(appState.heroBattles) ? appState.heroBattles.length : 0)
+        + (Array.isArray(appState.titanBattles) ? appState.titanBattles.length : 0);
+    if (statusEl) statusEl.innerText = `✅ Active DB: ${Object.keys(appState.wars).length} war(s) | ${totalBattles} tot. battles`;
 
     const data = appState.wars[appState.activeKey];
     const guildCtx = buildActiveWarGuildContext(data);
@@ -266,8 +272,8 @@ function renderDashboard() {
     const ourSlots = data.data?.ourSlots || {};
     const ourClanName = getOurClanName(data);
     const maxAttacks = 30;
-    const warDateObj = extractDateForWar(appState.activeKey, data);
-    let warDateJs = warDateObj.iso ? new Date(warDateObj.iso + 'T00:00:00Z') : new Date();
+    const warDate = extractDateForWar(appState.activeKey, data);
+    let warDateJs = warDate ? new Date(warDate + 'T00:00:00Z') : new Date();
 
     const guildChampions = typeof getGuildChampionsList === 'function'
         ? getGuildChampionsList(ourMembersMap)
@@ -336,25 +342,23 @@ function renderDashboard() {
 
     let activeAttackerIds = new Set();
 
-    function extractCsvDateDDMM(dateTimeStr) {
-        if (!dateTimeStr) return '';
-        const matches = dateTimeStr.match(/(\d{2})[-/](\d{2})/g);
-        if (!matches) return false;
-        return matches.some(m => m.replace(/-/g, '/') === warDateObj.shortDate);
+    function isBattleOnWarDate(dateTimeStr) {
+        if (!dateTimeStr || !warDate) return false;
+        return String(dateTimeStr).startsWith(warDate);
     }
 
-    function collectAttackersFromRows(rows) {
-        if (!rows || !Array.isArray(rows)) return;
-        rows.forEach(row => {
-            const dateTime = row['date time'] || '';
-            if (!extractCsvDateDDMM(dateTime)) return;
-            let attId = String(row['attacker id'] || '');
+    function collectAttackersFromBattles(battles) {
+        if (!Array.isArray(battles)) return;
+        battles.forEach(battle => {
+            const dateTime = battle?.dateTime || '';
+            if (!isBattleOnWarDate(dateTime)) return;
+            const attId = String(battle.attackerId || '');
             if (attId) activeAttackerIds.add(attId);
         });
     }
 
-    collectAttackersFromRows(appState.heroes);
-    collectAttackersFromRows(appState.titans);
+    collectAttackersFromBattles(appState.heroBattles);
+    collectAttackersFromBattles(appState.titanBattles);
 
     function getInactivePlayersFromMembersMap(membersMap, clanTitle) {
         let list = [];
@@ -398,103 +402,45 @@ function renderDashboard() {
 
         let rawAttacksList = [];
 
-        function collectRows(rows, heroMap, titanMap, typeLabel) {
-            if (!rows || !Array.isArray(rows)) return;
-            rows.forEach(row => {
-                const dateTime = row['date time'] || '';
-                if (!extractCsvDateDDMM(dateTime)) return;
+        function collectBattles(battles, slotMap, typeLabel) {
+            if (!Array.isArray(battles)) return;
+            battles.forEach(battle => {
+                if (!battle || typeof battle !== 'object') return;
+                const dateTime = battle.dateTime || '';
+                if (!isBattleOnWarDate(dateTime)) return;
 
-                let attId = String(row['attacker id'] || '');
-                let defId = String(row['defender id'] || '');
-                let pts = parseInt(row['points'] || 0);
+                const attId = String(battle.attackerId || '');
+                const defId = String(battle.defenderId || '');
+                const pts = Number(battle.points);
+                const sId = slotMap[defId];
+                if (sId === undefined) return;
 
-                if (!isDefenseMode) {
-                    let sId = heroMap[defId] !== undefined ? heroMap[defId] : titanMap[defId];
-                    if (sId !== undefined && ourUserIds.has(attId) && enemyUserIds.has(defId)) {
-                        battleCounter++;
-                        let bId = `atk_${battleCounter}`;
-                        let bObj = {
-                            id: bId,
-                            attacker: row['att name'] || attId || 'Unknown',
-                            defender: row['def name'] || defId || 'Unknown',
-                            attId: attId,
-                            defId: defId,
-                            attPower: formatPower(row['att power'] || row['attacker power'] || row['power'] || 0),
-                            defPower: formatPower(row['def power'] || row['defender power'] || row['target power'] || 0),
-                            slot: sId, points: isNaN(pts) ? 0 : pts, type: typeLabel,
-                            timeOnly: extractTimeOnly(dateTime),
-                            dateTimeFull: dateTime,
-                            rawAttTeam: row['att team'] || row['attacker team'] || '',
-                            rawDefTeam: row['team'] || row['defender team'] || row['target team'] || '',
-                            attIndPets: row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
-                            defIndPets: row['defender pet'] || row['def pet'] || row['defender pets'] || '',
-                            attTeam: normalizeCsvTeam(
-                                row['att team'] || row['attacker team'] || '',
-                                true,
-                                typeLabel === 'Titan' ? 'titan' : 'hero',
-                                row['att power'] || row['attacker power'] || row['power'] || null,
-                                row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
-                                row['A flag/totem'] || row['att totem'] || '',
-                                row['A flag desc/Totem skills'] || row['att totem skills'] || ''
-                            ),
-                            defTeam: normalizeCsvTeam(
-                                row['team'] || row['defender team'] || row['target team'] || '',
-                                false,
-                                typeLabel === 'Titan' ? 'titan' : 'hero',
-                                row['def power'] || row['defender power'] || row['target power'] || null,
-                                row['defender pet'] || row['def pet'] || row['defender pets'] || '',
-                                row['D flag/totem'] || row['def totem'] || '',
-                                row['D flag desc/Totem skills'] || row['def totem skills'] || ''
-                            )
-                        };
-                        window._activeBattlesMap.set(bId, bObj);
-                        rawAttacksList.push(bObj);
-                        validCount++;
-                    }
-                } else {
-                    let sId = heroMap[defId] !== undefined ? heroMap[defId] : titanMap[defId];
-                    if (sId !== undefined && enemyUserIds.has(attId) && ourUserIds.has(defId)) {
-                        battleCounter++;
-                        let bId = `def_${battleCounter}`;
-                        let bObj = {
-                            id: bId,
-                            attacker: row['att name'] || attId || 'Unknown',
-                            defender: row['def name'] || defId || 'Unknown',
-                            attId: attId,
-                            defId: defId,
-                            attPower: formatPower(row['att power'] || row['attacker power'] || row['power'] || 0),
-                            defPower: formatPower(row['def power'] || row['defender power'] || row['target power'] || 0),
-                            slot: sId, points: isNaN(pts) ? 0 : pts, type: typeLabel,
-                            timeOnly: extractTimeOnly(dateTime),
-                            dateTimeFull: dateTime,
-                            rawAttTeam: row['att team'] || row['attacker team'] || '',
-                            rawDefTeam: row['team'] || row['defender team'] || row['target team'] || '',
-                            attIndPets: row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
-                            defIndPets: row['defender pet'] || row['def pet'] || row['defender pets'] || '',
-                            attTeam: normalizeCsvTeam(
-                                row['att team'] || row['attacker team'] || '',
-                                true,
-                                typeLabel === 'Titan' ? 'titan' : 'hero',
-                                row['att power'] || row['attacker power'] || row['power'] || null,
-                                row['attacker pet'] || row['att pet'] || row['attacker pets'] || '',
-                                row['A flag/totem'] || row['att totem'] || '',
-                                row['A flag desc/Totem skills'] || row['att totem skills'] || ''
-                            ),
-                            defTeam: normalizeCsvTeam(
-                                row['team'] || row['defender team'] || row['target team'] || '',
-                                false,
-                                typeLabel === 'Titan' ? 'titan' : 'hero',
-                                row['def power'] || row['defender power'] || row['target power'] || null,
-                                row['defender pet'] || row['def pet'] || row['defender pets'] || '',
-                                row['D flag/totem'] || row['def totem'] || '',
-                                row['D flag desc/Totem skills'] || row['def totem skills'] || ''
-                            )
-                        };
-                        window._activeBattlesMap.set(bId, bObj);
-                        rawAttacksList.push(bObj);
-                        validCount++;
-                    }
-                }
+                const isValidPair = isDefenseMode
+                    ? (enemyUserIds.has(attId) && ourUserIds.has(defId))
+                    : (ourUserIds.has(attId) && enemyUserIds.has(defId));
+                if (!isValidPair) return;
+
+                battleCounter++;
+                const bId = `${isDefenseMode ? 'def' : 'atk'}_${battleCounter}`;
+                const bObj = {
+                    id: bId,
+                    attacker: battle.attackerName || attId || 'Unknown',
+                    defender: battle.defenderName || defId || 'Unknown',
+                    attId,
+                    defId,
+                    attPower: formatPower(battle.attTeam?.power || 0),
+                    defPower: formatPower(battle.defTeam?.power || 0),
+                    slot: sId,
+                    points: Number.isNaN(pts) ? 0 : pts,
+                    type: typeLabel,
+                    timeOnly: extractTimeOnly(dateTime),
+                    dateTimeFull: dateTime,
+                    attTeam: battle.attTeam,
+                    defTeam: battle.defTeam
+                };
+                window._activeBattlesMap.set(bId, bObj);
+                rawAttacksList.push(bObj);
+                validCount++;
             });
         }
 
@@ -502,8 +448,8 @@ function renderDashboard() {
         const activeTitanMap = isDefenseMode ? ourTitanMap : enemyTitanMap;
         const activeSlotsTarget = isDefenseMode ? ourSlots : enemySlots;
 
-        collectRows(appState.heroes, activeHeroMap, {}, 'Hero');
-        collectRows(appState.titans, {}, activeTitanMap, 'Titan');
+        collectBattles(appState.heroBattles, activeHeroMap, 'Hero');
+        collectBattles(appState.titanBattles, activeTitanMap, 'Titan');
 
         let attacksBySlot = {};
         for (let i = 1; i <= 30; i++) attacksBySlot[i] = [];
@@ -785,8 +731,9 @@ const suggestedChampions =
                                         }).join('')
                                         : '';
 
-                                    const targetBattles = atk.type === 'Titan' ? appState.titanBattles : appState.heroBattles;
-                                        
+                                    const targetBattles = atk.type === 'Titan'
+                                        ? appState.titanBattles
+                                        : appState.heroBattles;
                                     const isBeatenByChampion =
                                         appState.currentView === 'attacks' &&
                                         Boolean(activeChampionId) &&
