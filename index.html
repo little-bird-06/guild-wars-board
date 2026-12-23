@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Guild Wars Board - v2.6</title>
+    <title>Guild Wars Board - v3.0</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 	<!-- Firebase App (Base SDK) -->
@@ -27,9 +27,9 @@
         <header class="flex flex-col md:flex-row justify-between items-center border-b border-slate-800 pb-4 gap-4">
             <div>
                 <h1 class="text-2xl font-bold text-amber-400 flex items-center gap-2">
-                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v2.6</span>
+                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v3.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">v2.6: Displays the defense teams</p>
+                <p class="text-xs text-slate-400">v3.0: internal rework</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
                 <span id="globalStatus" class="text-xs bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg text-slate-400">Database ready</span>
@@ -551,16 +551,16 @@ async function openAdminModal() {
             keys.forEach(k => {
                 let wData = appState.wars[k];
                 let eName = getEnemyName(wData);
-                let wDateObj = extractDateForWar(k, wData);
+                let wDate = extractDateForWar(k, wData);
 
                 if (!enemyMap.has(eName)) {
-                    enemyMap.set(eName, { name: eName, latestKey: k, latestDateObj: wDateObj, count: 1 });
+                    enemyMap.set(eName, { name: eName, latestKey: k, latestDate: wDate, count: 1 });
                 } else {
                     let info = enemyMap.get(eName);
                     info.count++;
-                    if (wDateObj.iso > info.latestDateObj.iso || (wDateObj.iso === info.latestDateObj.iso && k > info.latestKey)) {
+                    if (wDate > info.latestDate || (wDate === info.latestDate && k > info.latestKey)) {
                         info.latestKey = k;
-                        info.latestDateObj = wDateObj;
+                        info.latestDate = wDate;
                     }
                 }
             });
@@ -586,6 +586,11 @@ async function openAdminModal() {
             renderEnemyModalList(filtered);
         }
 
+        function formatWarDateDisplay(warDate) {
+            if (!warDate || warDate.length < 10) return '--/--';
+            return `${warDate.slice(8, 10)}/${warDate.slice(5, 7)}`;
+        }
+
         function renderEnemyModalList(list) {
             const container = document.getElementById('enemyModalList');
             if (list.length === 0) {
@@ -601,7 +606,7 @@ async function openAdminModal() {
                     </div>
                     <div class="text-right">
                         <span class="text-[11px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded font-bold">
-                            ${e.latestDateObj.fullDate}
+                            ${formatWarDateDisplay(e.latestDate)}
                         </span>
                     </div>
                 </div>
@@ -953,20 +958,20 @@ async function importGuildWarFile(e) {
         }
 
         function getDateFromSeasonDay(seasonDayStr) {
-            if (!seasonDayStr) return null;
+            if (!seasonDayStr) return '';
             const cleanStr = String(seasonDayStr).replace('-', '_');
             const parts = cleanStr.split('_');
-            if (parts.length < 2) return null;
+            if (parts.length < 2) return '';
 
             const yearWeek = parts[0];
             const dayOfWeekStr = parts[1];
-            if (yearWeek.length < 6) return null;
+            if (yearWeek.length < 6) return '';
 
             const year = parseInt(yearWeek.slice(0, 4), 10);
             const week = parseInt(yearWeek.slice(4), 10);
             const dayOfWeek = parseInt(dayOfWeekStr, 10);
 
-            if (isNaN(year) || isNaN(week) || isNaN(dayOfWeek)) return null;
+            if (isNaN(year) || isNaN(week) || isNaN(dayOfWeek)) return '';
 
             const simpleDate = new Date(Date.UTC(year, 0, 4));
             const dayIso = simpleDate.getUTCDay() || 7;
@@ -977,23 +982,18 @@ async function importGuildWarFile(e) {
             const mm = String(simpleDate.getUTCMonth() + 1).padStart(2, '0');
             const dd = String(simpleDate.getUTCDate()).padStart(2, '0');
 
-            return {
-                shortDate: `${dd}/${mm}`,
-                fullDate: `${dd}/${mm}`,
-                iso: `${yyyy}-${mm}-${dd}`
-            };
+            return `${yyyy}-${mm}-${dd}`;
         }
 
         function extractDateForWar(warKey, warData) {
             if (warData && warData.season_day) {
-                const seasonDate = getDateFromSeasonDay(warData.season_day);
-                if (seasonDate) return seasonDate;
+                return getDateFromSeasonDay(warData.season_day);
             }
             const match = warKey.match(/(\d{4})[-_]?(\d{2})[-_]?(\d{2})/);
             if (match) {
-                return { shortDate: `${match[3]}/${match[2]}`, fullDate: `${match[3]}/${match[2]}`, iso: `${match[1]}-${match[2]}-${match[3]}` };
+                return `${match[1]}-${match[2]}-${match[3]}`;
             }
-            return { shortDate: '--/--', fullDate: '--/--', iso: '' };
+            return '';
         }
 
         function getSlotDefenderPower(slotInfo) {
