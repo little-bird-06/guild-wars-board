@@ -119,12 +119,39 @@ function parseCsvTeamPower(val) {
     return Math.round(num);
 }
 
+function parseDateTimeToIso(dateTimeStr) {
+    if (!dateTimeStr) return '';
+    const raw = String(dateTimeStr).trim();
+
+    // Déjà au format ISO (YYYY-MM-DD ou YYYY-MM-DD HH:MM...)
+    const isoMatch = raw.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s]+(\d{2}:\d{2}))?/);
+    if (isoMatch) {
+        return isoMatch[2] ? `${isoMatch[1]} ${isoMatch[2]}` : isoMatch[1];
+    }
+
+    // Format avec année explicite (DD/MM/YYYY HH:MM ou DD-MM-YYYY)
+    const fullMatch = raw.match(/(\d{2})[-/](\d{2})[-/](\d{4})(?:\s+(\d{2}:\d{2}))?/);
+    if (fullMatch) {
+        const [, day, month, year, time] = fullMatch;
+        return time ? `${year}-${month}-${day} ${time}` : `${year}-${month}-${day}`;
+    }
+
+    // Format legacy sans année (DD/MM HH:MM ou DD-MM) -> année de référence 2026
+    const shortMatch = raw.match(/(\d{2})[-/](\d{2})(?:\s+(\d{2}:\d{2}))?/);
+    if (shortMatch) {
+        const [, day, month, time] = shortMatch;
+        return time ? `2026-${month}-${day} ${time}` : `2026-${month}-${day}`;
+    }
+
+    return '';
+}
+
 function convertDateTimeToSortKey(dateTimeStr) {
-    if (!dateTimeStr) return 0;
-    const matches = String(dateTimeStr).match(/(\d{2})[-/](\d{2})\s+(\d{2}):(\d{2})/);
-    if (!matches) return 0;
-    const [, day, month, hour, min] = matches;
-    return parseInt(`2026${month}${day}${hour}${min}`, 10);
+    const iso = parseDateTimeToIso(dateTimeStr);
+    if (!iso) return 0;
+    const digits = iso.replace(/[^\d]/g, '').padEnd(12, '0').slice(0, 12);
+    const num = parseInt(digits, 10);
+    return Number.isNaN(num) ? 0 : num;
 }
 
 function normalizeCsvTeam(rawStr, isAttacker, kind, explicitPowerRaw = null, individualPetsRaw = '', totemRaw = '', totemDescRaw = '') {
@@ -202,7 +229,8 @@ function normalizeCsvTeam(rawStr, isAttacker, kind, explicitPowerRaw = null, ind
 
 function normalizeCsvBattleRow(row, kind) {
     const cleanKind = kind === 'titan' ? 'titan' : 'hero';
-    const dateTime = String(row['date time'] || row['date'] || '').trim();
+    const rawDateTime = String(row['date time'] || row['date'] || '').trim();
+    const dateTime = parseDateTimeToIso(rawDateTime) || rawDateTime;
     const ptsRaw = parseInt(row['points'] ?? 0, 10);
 
     return {
