@@ -38,11 +38,7 @@ function getDefenderAttacksHistory(defId, isTitan, viewMode = appState.currentVi
         if (!isBattleFromAttackingGuild(b, attackingMembersMap)) continue;
 
         const dateTime = String(b.dateTime || '').trim();
-        let datePart = '--/--';
-        const matchDate = dateTime.match(/(\d{2})[-/](\d{2})/);
-        if (matchDate) {
-            datePart = `${matchDate[1]}/${matchDate[2]}`;
-        }
+        const datePart = formatWarDateDisplay(dateTime) || '--/--';
 
         history.push({
             date: datePart,
@@ -95,12 +91,13 @@ function renderBattleModalContent(b) {
     let datePart = '--/--';
     let timePart = b.timeOnly || '--:--';
     if (b.dateTimeFull) {
-        const matchDate = b.dateTimeFull.match(/(\d{2})[-/](\d{2})/);
-        if (matchDate) datePart = `${matchDate[1]}/${matchDate[2]}`;
+        const formatted = formatWarDateDisplay(b.dateTimeFull);
+        if (formatted) datePart = formatted;
     } else if (b.isUnattackedSlot && appState.activeKey && appState.wars[appState.activeKey]) {
-        const warDateObj = extractDateForWar(appState.activeKey, appState.wars[appState.activeKey]);
-        if (warDateObj && warDateObj.shortDate && warDateObj.shortDate !== '--/--') {
-            datePart = warDateObj.shortDate;
+        const warDate = extractDateForWar(appState.activeKey, appState.wars[appState.activeKey]);
+        const formatted = formatWarDateDisplay(warDate);
+        if (formatted) {
+            datePart = formatted;
         }
     }
 
