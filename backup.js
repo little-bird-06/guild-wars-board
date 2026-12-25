@@ -1,12 +1,31 @@
 /**
  * backup.js — Sauvegarde (export) et restauration (import) optimisées document par document (semaine par semaine).
+ * Format unifié v3.0 : wars, heroBattles, titanBattles (sans CSV legacy heroes/titans).
  *
  * Dépendances globales attendues depuis index.html :
  *   - db (firebase.firestore())
  *   - MY_GUILD_ID (string)
  *   - reloadApplication() (async function)
- *   - getWeekKeyFromDateString(dateStr) (function)
  */
+
+const BACKUP_VERSION = "3.0";
+
+function extractWeekIdFromBattle(battle) {
+    if (!battle || typeof battle !== 'object') return null;
+
+    const rawDate = battle.dateTime || battle.date || '';
+    const match = String(rawDate).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return null;
+
+    const year = parseInt(match[1], 10);
+    const month = parseInt(match[2], 10);
+    const day = parseInt(match[3], 10);
+
+    const dateObj = new Date(Date.UTC(year, month - 1, day));
+    const oneJan = new Date(Date.UTC(year, 0, 1));
+    const weekNum = Math.ceil((((dateObj - oneJan) / 86400000) + oneJan.getUTCDay() + 1) / 7);
+    return `${year}${String(weekNum).padStart(2, '0')}`;
+}
 
 /**
  * Exporte l'intégralité de la base Firestore semaine par semaine dans un fichier JSON,
@@ -32,12 +51,12 @@ async function exportGlobalBackup() {
 
         // Objet temporaire isolé — ne touche jamais à appState
         let backupPayload = {
-            version: "2.2",
+            version: BACKUP_VERSION,
             exportedAt: new Date().toISOString(),
             guildId: MY_GUILD_ID,
             wars: {},
-            heroes: [],
-            titans: []
+            heroBattles: [],
+            titanBattles: []
         };
 
         const totalWeeks = snapshot.size;
@@ -58,11 +77,11 @@ async function exportGlobalBackup() {
             if (weekData.wars && typeof weekData.wars === 'object') {
                 Object.assign(backupPayload.wars, weekData.wars);
             }
-            if (Array.isArray(weekData.heroes)) {
-                backupPayload.heroes.push(...weekData.heroes);
+            if (Array.isArray(weekData.heroBattles)) {
+                backupPayload.heroBattles.push(...weekData.heroBattles);
             }
-            if (Array.isArray(weekData.titans)) {
-                backupPayload.titans.push(...weekData.titans);
+            if (Array.isArray(weekData.titanBattles)) {
+                backupPayload.titanBattles.push(...weekData.titanBattles);
             }
         }
 
@@ -74,7 +93,7 @@ async function exportGlobalBackup() {
         downloadAnchor.setAttribute("href", url);
         downloadAnchor.setAttribute(
             "download",
-            `herowars_gvg_backup_${new Date().toISOString().slice(0, 10)}.json`
+            `herowars_gvg_backup_v3_${new Date().toISOString().slice(0, 10)}.json`
         );
         document.body.appendChild(downloadAnchor);
         downloadAnchor.click();
@@ -86,7 +105,7 @@ async function exportGlobalBackup() {
 
         if (statusEl) statusEl.innerText = `✅ Full backup exported (${totalWeeks} weeks)`;
         if (logEl) logEl.innerText = `✅ Backup exported (${totalWeeks} weeks)`;
-        console.log(`📦 Backup global exporté avec succès (${totalWeeks} semaines, appState intact) !`);
+        console.log(`📦 Backup global v3.0 exporté avec succès (${totalWeeks} semaines, appState intact) !`);
     } catch (err) {
         console.error("❌ Erreur lors du backup global :", err);
         if (statusEl) statusEl.innerText = '❌ Backup error';
@@ -96,8 +115,7 @@ async function exportGlobalBackup() {
 }
 
 /**
- * Restaure un fichier de backup JSON dans Firestore document par document (semaine par semaine),
- * afin d'éviter les erreurs de WriteBatch / transaction trop volumineuse.
+ * Restaure un fichier de backup JSON unifié dans Firestore document par document (semaine par semaine).
  */
 async function importBackupFile(event) {
     const file = event.target.files[0];
@@ -113,11 +131,23 @@ async function importBackupFile(event) {
     reader.onload = async function (e) {
         try {
             const parsedGlobalData = JSON.parse(e.target.result);
+            const fileVersion = parsedGlobalData && parsedGlobalData.version;
+            if (fileVersion !== BACKUP_VERSION) {
+                throw new Error(
+                    `Incompatible backup version "${fileVersion ?? 'missing'}". Expected "${BACKUP_VERSION}".`
+                );
+            }
+
             const weeksDataMap = {};
 
             function getOrCreateWeekBucket(wk) {
                 if (!weeksDataMap[wk]) {
-                    weeksDataMap[wk] = { weekId: wk, wars: {}, heroes: [], titans: [] };
+                    weeksDataMap[wk] = {
+                        weekId: wk,
+                        wars: {},
+                        heroBattles: [],
+                        titanBattles: []
+                    };
                 }
                 return weeksDataMap[wk];
             }
@@ -135,24 +165,20 @@ async function importBackupFile(event) {
                 }
             }
 
-            // 2. HÉROS (CSV) -> Via la date de ligne (DD/MM)
-            if (Array.isArray(parsedGlobalData.heroes)) {
-                parsedGlobalData.heroes.forEach(row => {
-                    const dateTime = row['date time'] || row['date'] || '';
-                    const wk = getWeekKeyFromDateString(dateTime);
+            if (Array.isArray(parsedGlobalData.heroBattles)) {
+                parsedGlobalData.heroBattles.forEach(battle => {
+                    const wk = extractWeekIdFromBattle(battle);
                     if (wk) {
-                        getOrCreateWeekBucket(wk).heroes.push(row);
+                        getOrCreateWeekBucket(wk).heroBattles.push(battle);
                     }
                 });
             }
 
-            // 3. TITANS (CSV) -> Via la date de ligne (DD/MM)
-            if (Array.isArray(parsedGlobalData.titans)) {
-                parsedGlobalData.titans.forEach(row => {
-                    const dateTime = row['date time'] || row['date'] || '';
-                    const wk = getWeekKeyFromDateString(dateTime);
+            if (Array.isArray(parsedGlobalData.titanBattles)) {
+                parsedGlobalData.titanBattles.forEach(battle => {
+                    const wk = extractWeekIdFromBattle(battle);
                     if (wk) {
-                        getOrCreateWeekBucket(wk).titans.push(row);
+                        getOrCreateWeekBucket(wk).titanBattles.push(battle);
                     }
                 });
             }
