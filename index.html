@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Guild Wars Board - v3.0</title>
+    <title>Guild Wars Board - v3.1</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 	<!-- Firebase App (Base SDK) -->
@@ -27,9 +27,9 @@
         <header class="flex flex-col md:flex-row justify-between items-center border-b border-slate-800 pb-4 gap-4">
             <div>
                 <h1 class="text-2xl font-bold text-amber-400 flex items-center gap-2">
-                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v3.0</span>
+                    <span>⚔️</span> Guild Wars Board <span class="text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-mono">v3.1</span>
                 </h1>
-                <p class="text-xs text-slate-400">v3.0: internal rework</p>
+                <p class="text-xs text-slate-400">v3.1: loads new dataset</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
                 <span id="globalStatus" class="text-xs bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg text-slate-400">Database ready</span>
@@ -145,8 +145,8 @@
         let appState = {
             wars: {},
             activeKey: null,
-            heroes: [],
-            titans: [],
+            heroes: null,
+            titans: null,
             heroBattles: [],
             titanBattles: [],
             ourDefenses: {},
@@ -238,7 +238,7 @@
         document.addEventListener('DOMContentLoaded', async () => {
             try {
             	localStorage.removeItem('hw_gvg_db'); // efface les données du local storage utilisées dans les 1eres versions
-            	reloadApplication();
+            	await reloadApplication();
             } catch (err) {
                 console.error("Erreur critique au chargement :", err);
                 const dash = document.getElementById('dashboard');
@@ -253,27 +253,26 @@
 
 		// --- FONCTION CENTRALE DE MISE À JOUR DE L'APPLICATION ---
 		async function reloadApplication() {
-                // on charge du cloud et on attend que le chargement soit terminé
-                await loadFromCloud(MAX_HISTORY_WEEKS);
-                buildNormalizedBattlesInMemory();
+            // on charge du cloud et on attend que le chargement soit terminé
+            await loadFromCloud(MAX_HISTORY_WEEKS);
                 
-                // 🔥 Remise à zéro / Initialisation sur la guerre la plus récente à chaque chargement Firebase
-        		const keys = getSortedWarKeys();
-        		if (keys.length > 0) {
-            		// keys est trié par ordre croissant (ex: 202645, 202646, 202647)
-            		// La plus récente est donc la DERNIÈRE du tableau (keys.length - 1)
-            		appState.activeKey = keys[keys.length - 1];
-        		} else {
-        			appState.activeKey= null;
-        		}
+            // 🔥 Remise à zéro / Initialisation sur la guerre la plus récente à chaque chargement Firebase
+    		const keys = getSortedWarKeys();
+    		if (keys.length > 0) {
+        		// keys est trié par ordre croissant (ex: 202645, 202646, 202647)
+        		// La plus récente est donc la DERNIÈRE du tableau (keys.length - 1)
+        		appState.activeKey = keys[keys.length - 1];
+    		} else {
+    			appState.activeKey = null;
+    		}
 
-        		// Appel des fonctions de mise à jour de l'interface et du rendu
-        		// update du selecteur de guerres (dates)
-        		if (typeof updateNavigationUI === 'function') updateNavigationUI();
-        		// update des compteurs de données
-        		if (typeof updateDatabaseUI === 'function') updateDatabaseUI();
-        		// update du dashboard
-        		if (typeof renderDashboard === 'function') renderDashboard();
+    		// Appel des fonctions de mise à jour de l'interface et du rendu
+    		// update du selecteur de guerres (dates)
+    		if (typeof updateNavigationUI === 'function') updateNavigationUI();
+    		// update des compteurs de données
+    		if (typeof updateDatabaseUI === 'function') updateDatabaseUI();
+    		// update du dashboard
+    		if (typeof renderDashboard === 'function') renderDashboard();
         }
 
 // --- UTILITAIRE 1 : Retourne un format de date de GW (YYYYWW) à partir d'une date du CSV (DD/MM HH:MM) ---
@@ -340,30 +339,32 @@ async function loadFromCloud(maxWeeks) {
             return;
         }
 
-        // 1. Réinitialisation des structures dans AppState
+        // 1. Réinitialisation des structures dans AppState (plus de chargement CSV)
         appState.wars = {};
-        appState.heroes = [];
-        appState.titans = [];
+        appState.heroBattles = [];
+        appState.titanBattles = [];
+        appState.heroes = null;
+        appState.titans = null;
 
-        // 2. Fusion des 8 semaines récupérées directement dans AppState
+        // 2. Fusion des semaines récupérées directement dans AppState
         snapshot.forEach(doc => {
-            let weekData = doc.data(); // Contient { weekId, wars, heroes, titans }
+            const weekData = doc.data() || {};
 
             if (weekData.wars) {
                 Object.assign(appState.wars, weekData.wars);
             }
-            if (Array.isArray(weekData.heroes)) {
-                appState.heroes.push(...weekData.heroes);
+            if (Array.isArray(weekData.heroBattles)) {
+                appState.heroBattles.push(...weekData.heroBattles);
             }
-            if (Array.isArray(weekData.titans)) {
-                appState.titans.push(...weekData.titans);
+            if (Array.isArray(weekData.titanBattles)) {
+                appState.titanBattles.push(...weekData.titanBattles);
             }
         });
 
         console.log("🔥 Données chargées avec succès !");
         console.log(`- Guerres en mémoire : ${Object.keys(appState.wars).length}`);
-        console.log(`- Lignes de héros : ${appState.heroes.length}`);
-        console.log(`- Lignes de titans : ${appState.titans.length}`);
+        console.log(`- Batailles héros unifiées : ${appState.heroBattles.length}`);
+        console.log(`- Batailles titans unifiées : ${appState.titanBattles.length}`);
 
         if (statusEl) statusEl.innerText = '✅ Cloud data loaded';
                         
@@ -410,10 +411,12 @@ async function openAdminModal() {
                 appState = {
                     wars: {},
                     activeKey: null,
-                    heroes: [],
-                    titans: [],
+                    heroes: null,
+                    titans: null,
                     heroBattles: [],
                     titanBattles: [],
+                    ourDefenses: {},
+                    enemyDefenses: {},
                     currentView: 'attacks',
                     activeWarContext: {
                         ourMembersMap: new Map(),
